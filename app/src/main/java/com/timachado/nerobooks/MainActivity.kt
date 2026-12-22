@@ -17,6 +17,8 @@ import androidx.compose.ui.geometry.Size
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.Layout
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import android.os.Bundle
 import android.net.Uri
 import android.content.Intent
@@ -335,7 +337,7 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    @Composable private fun TurningPage(index: Int, count: Int, onJump: (Int) -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    @Composable private fun TurningPage(index: Int, count: Int, onJump: (Int) -> Unit, modifier: Modifier = Modifier, content: @Composable (Int) -> Unit) {
         var drag by remember(index) { mutableFloatStateOf(0f) }
         val settle = remember(index) { Animatable(0f) }
         val scope = rememberCoroutineScope()
@@ -368,26 +370,39 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }) {
-            Box(Modifier.fillMaxSize().graphicsLayer {
-                rotationY = drag * 85f
-                translationX = drag * size.width * 0.12f
-                transformOrigin = TransformOrigin(if (drag < 0f) 0f else 1f, 0.5f)
-                cameraDistance = 12f * density
-                shadowElevation = kotlin.math.abs(drag) * 18f * density
-                clip = true
-            }.background(background).drawWithContent {
-                drawContent()
-                val amount = kotlin.math.abs(drag)
-                if (amount > 0.001f) {
-                    val width = size.width * (0.08f + amount * 0.22f)
-                    val left = if (drag < 0f) size.width - width else 0f
-                    drawRect(brush = Brush.horizontalGradient(
-                        colors = if (drag < 0f) listOf(Color.Transparent, Color.Black.copy(alpha = amount * 0.38f), Color.White.copy(alpha = amount * 0.22f))
-                        else listOf(Color.White.copy(alpha = amount * 0.22f), Color.Black.copy(alpha = amount * 0.38f), Color.Transparent),
-                        startX = left, endX = left + width
-                    ), topLeft = Offset(left, 0f), size = Size(width, size.height))
+            val adjacent = if (drag < 0f) index + 1 else index - 1
+            if (drag != 0f && adjacent in 0 until count) {
+                Box(Modifier.fillMaxSize().background(background)) { content(adjacent) }
+            }
+            Box(Modifier.fillMaxSize().background(background).drawWithContent {
+                val amount = kotlin.math.abs(drag).coerceIn(0f, 1f)
+                if (amount < 0.001f) drawContent()
+                else {
+                    val w = size.width
+                    val h = size.height
+                    val forward = drag < 0f
+                    val edge = if (forward) w * (1f - amount) else w * amount
+                    val bend = minOf(w * 0.16f, w * amount, w * (1f - amount))
+                    val sign = if (forward) 1f else -1f
+                    val outer = if (forward) 0f else w
+                    val front = Path().apply {
+                        moveTo(outer, 0f); lineTo(edge, 0f)
+                        quadraticBezierTo(edge + sign * bend, h * 0.5f, edge, h)
+                        lineTo(outer, h); close()
+                    }
+                    clipPath(front) { this@drawWithContent.drawContent() }
+                    val fold = Path().apply {
+                        moveTo(edge, 0f)
+                        quadraticBezierTo(edge + sign * bend, h * 0.5f, edge, h)
+                        quadraticBezierTo(edge - sign * bend * 2f, h * 0.5f, edge, 0f)
+                        close()
+                    }
+                    drawPath(fold, Brush.horizontalGradient(
+                        listOf(background, Color.Gray.copy(alpha = 0.85f), background),
+                        startX = edge - bend.coerceAtLeast(1f) * 2f,
+                        endX = edge + bend.coerceAtLeast(1f) * 2f))
                 }
-            }) { content() }
+            }) { content(index) }
         }
     }
 
@@ -395,7 +410,7 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("progress", MODE_PRIVATE)
         var page by remember(uri) { mutableIntStateOf(prefs.getInt(uri.toString(), 0)) }
         var count by remember(uri) { mutableIntStateOf(0) }
-        var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+        var bitmaps by remember(uri) { mutableStateOf<Map<Int, Bitmap>>(emptyMap()) }
         var error by remember(uri) { mutableStateOf("") }
         LaunchedEffect(uri, page) {
             try {
@@ -413,18 +428,34 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                bitmap = result.first
+                bitmaps = bitmaps.filterKeys { kotlin.math.abs(it - result.third) <= 1 } + (result.third to result.first)
                 count = result.second
                 prefs.edit().putInt(uri.toString(), result.third).apply()
                 if (page != result.third) page = result.third
                 error = ""
+                val neighbors = withContext(Dispatchers.IO) {
+                    val fd = contentResolver.openFileDescriptor(uri, "r") ?: error("Arquivo indisponível")
+                    val renderer = try { PdfRenderer(fd) } catch (e: Exception) { fd.close(); throw e }
+                    renderer.use { r ->
+                        listOf(result.third - 1, result.third + 1).filter { it in 0 until r.pageCount }.associateWith { i ->
+                            r.openPage(i).use { p ->
+                                val scale = minOf(1200f / p.width, 1600f / p.height, 2f)
+                                Bitmap.createBitmap((p.width * scale).toInt().coerceAtLeast(1), (p.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888).also {
+                                    it.eraseColor(android.graphics.Color.WHITE)
+                                    p.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                }
+                            }
+                        }
+                    }
+                }
+                bitmaps = neighbors + (result.third to result.first)
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { error = "Não foi possível abrir este PDF." }
+            catch (e: Exception) { if (bitmaps[page] == null) error = "Não foi possível abrir este PDF." }
         }
         if (error.isNotEmpty()) Text(error)
         BookmarkControls(uri, page, count) { page = it }
-        TurningPage(page, count, { page = it }, Modifier.fillMaxWidth().weight(1f)) {
-            val image = bitmap
+        TurningPage(page, count, { page = it }, Modifier.fillMaxWidth().weight(1f)) { target ->
+            val image = bitmaps[target]
             if (image != null) Image(image.asImageBitmap(), "Página do PDF", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             else if (error.isEmpty()) CircularProgressIndicator()
         }
@@ -506,8 +537,9 @@ class MainActivity : ComponentActivity() {
                 }
                 val p = pages.getOrNull(pageIndex)
                 if (p == null) CircularProgressIndicator()
-                else TurningPage(pageIndex, pages.size, { goTo(it) }, Modifier.fillMaxSize()) {
-                    Text(chapters[p.chapter].substring(p.start, p.end), modifier = Modifier.fillMaxSize().padding(12.dp),
+                else TurningPage(pageIndex, pages.size, { goTo(it) }, Modifier.fillMaxSize()) { target ->
+                    val shown = pages[target]
+                    Text(chapters[shown.chapter].substring(shown.start, shown.end), modifier = Modifier.fillMaxSize().padding(12.dp),
                         fontSize = fontSize.sp, lineHeight = (fontSize * 1.5f).sp,
                         fontFamily = androidx.compose.ui.text.font.FontFamily.Default)
                 }
