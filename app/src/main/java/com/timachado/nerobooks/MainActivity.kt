@@ -9,6 +9,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.launch
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.Layout
 import android.os.Bundle
 import android.net.Uri
 import android.content.Intent
@@ -367,7 +375,19 @@ class MainActivity : ComponentActivity() {
                 cameraDistance = 12f * density
                 shadowElevation = kotlin.math.abs(drag) * 18f * density
                 clip = true
-            }.background(background)) { content() }
+            }.background(background).drawWithContent {
+                drawContent()
+                val amount = kotlin.math.abs(drag)
+                if (amount > 0.001f) {
+                    val width = size.width * (0.08f + amount * 0.22f)
+                    val left = if (drag < 0f) size.width - width else 0f
+                    drawRect(brush = Brush.horizontalGradient(
+                        colors = if (drag < 0f) listOf(Color.Transparent, Color.Black.copy(alpha = amount * 0.38f), Color.White.copy(alpha = amount * 0.22f))
+                        else listOf(Color.White.copy(alpha = amount * 0.22f), Color.Black.copy(alpha = amount * 0.38f), Color.Transparent),
+                        startX = left, endX = left + width
+                    ), topLeft = Offset(left, 0f), size = Size(width, size.height))
+                }
+            }) { content() }
         }
     }
 
@@ -414,6 +434,26 @@ class MainActivity : ComponentActivity() {
             Button(enabled = page + 1 < count, onClick = { page++ }) { Text("Próxima") }
         }
     }
+    private data class ReadingPage(val chapter: Int, val start: Int, val end: Int)
+
+    private fun paginate(chapters: List<String>, width: Int, height: Int, textSize: Float): List<ReadingPage> {
+        val paint = TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.textSize = textSize }
+        val pages = ArrayList<ReadingPage>()
+        chapters.forEachIndexed { chapter, text ->
+            val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width.coerceAtLeast(1))
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false)
+                .setLineSpacing(0f, 1.5f).build()
+            var line = 0
+            while (line < layout.lineCount) {
+                var end = line + 1
+                while (end < layout.lineCount && layout.getLineBottom(end) - layout.getLineTop(line) <= height) end++
+                pages.add(ReadingPage(chapter, layout.getLineStart(line), layout.getLineEnd(end - 1)))
+                line = end
+            }
+        }
+        return pages
+    }
+
     @Composable private fun ColumnScope.EpubView(uri: Uri) {
         val prefs = getSharedPreferences("epub_progress", MODE_PRIVATE)
         var chapters by remember(uri) { mutableStateOf<List<String>>(emptyList()) }
@@ -433,22 +473,56 @@ class MainActivity : ComponentActivity() {
         if (failure.isNotEmpty()) Text(failure)
         else if (chapters.isEmpty()) CircularProgressIndicator()
         else {
-            LaunchedEffect(chapter) { prefs.edit().putInt(uri.toString(), chapter).apply() }
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { fontSize = (fontSize - 2).coerceAtLeast(12); prefs.edit().putInt("font_size", fontSize).apply() }) { Text("A−") }
                 Text("$fontSize sp")
                 TextButton(onClick = { fontSize = (fontSize + 2).coerceAtMost(32); prefs.edit().putInt("font_size", fontSize).apply() }) { Text("A+") }
             }
-            BookmarkControls(uri, chapter, chapters.size) { chapter = it }
-            TurningPage(chapter, chapters.size, { chapter = it }, Modifier.weight(1f).fillMaxWidth()) {
-                key(chapter) {
-                    LazyColumn(Modifier.fillMaxSize()) { item { Text(chapters[chapter], style = MaterialTheme.typography.bodyLarge, fontSize = fontSize.sp, lineHeight = (fontSize * 1.5f).sp) } }
+            var offset by remember(uri) { mutableIntStateOf(prefs.getInt(uri.toString() + ":offset", 0)) }
+            var pages by remember(uri) { mutableStateOf<List<ReadingPage>>(emptyList()) }
+            var pageIndex by remember(uri) { mutableIntStateOf(0) }
+            fun goTo(index: Int) {
+                val p = pages.getOrNull(index) ?: return
+                pageIndex = index
+                chapter = p.chapter
+                offset = p.start
+                prefs.edit().putInt(uri.toString(), chapter).putInt(uri.toString() + ":offset", offset).apply()
+            }
+            BookmarkControls(uri, chapter, chapters.size) { target ->
+                val i = pages.indexOfFirst { it.chapter == target }
+                if (i >= 0) goTo(i)
+            }
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val density = LocalDensity.current
+                val width = with(density) { (maxWidth - 24.dp).roundToPx() }.coerceAtLeast(1)
+                val height = with(density) { (maxHeight - 24.dp).roundToPx() }.coerceAtLeast(1)
+                val size = with(density) { fontSize.sp.toPx() }
+                LaunchedEffect(chapters, width, height, size) {
+                    val result = withContext(Dispatchers.Default) { paginate(chapters, width, height, size) }
+                    val index = result.indexOfLast { it.chapter == chapter && it.start <= offset }.coerceAtLeast(0)
+                    pages = result
+                    pageIndex = index
+                }
+                val p = pages.getOrNull(pageIndex)
+                if (p == null) CircularProgressIndicator()
+                else TurningPage(pageIndex, pages.size, { goTo(it) }, Modifier.fillMaxSize()) {
+                    Text(chapters[p.chapter].substring(p.start, p.end), modifier = Modifier.fillMaxSize().padding(12.dp),
+                        fontSize = fontSize.sp, lineHeight = (fontSize * 1.5f).sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Default)
                 }
             }
-            Row {
-                Button(enabled = chapter > 0, onClick = { chapter-- }) { Text("Anterior") }
-                PositionPicker(chapter, chapters.size, "capítulo") { chapter = it }
-                Button(enabled = chapter < chapters.lastIndex, onClick = { chapter++ }) { Text("Próximo") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = pageIndex > 0, onClick = { goTo(pageIndex - 1) }) { Text("Anterior") }
+                PositionPicker(pageIndex, pages.size, "página") { goTo(it) }
+                TextButton(enabled = pageIndex + 1 < pages.size, onClick = { goTo(pageIndex + 1) }) { Text("Próxima") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Capítulo")
+                PositionPicker(chapter, chapters.size, "capítulo") { target ->
+                    val i = pages.indexOfFirst { it.chapter == target }
+                    if (i >= 0) goTo(i)
+                }
             }
         }
     }
