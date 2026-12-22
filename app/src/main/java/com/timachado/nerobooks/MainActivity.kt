@@ -26,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
@@ -41,6 +42,10 @@ class MainActivity : ComponentActivity() {
             var books by remember { mutableStateOf(prefs.getStringSet("books", emptySet())!!.toList().sorted()) }
             var selected by remember { mutableStateOf<String?>(null) }
             var search by remember { mutableStateOf("") }
+            var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())!!.toSet()) }
+            var onlyFavorites by remember { mutableStateOf(false) }
+            var lastRead by remember { mutableStateOf(prefs.getString("last_read", null)) }
+            LaunchedEffect(selected) { selected?.let { lastRead = it; prefs.edit().putString("last_read", it).apply() } }
             BackHandler(enabled = selected != null) { selected = null }
             var error by remember { mutableStateOf("") }
             var theme by remember { mutableStateOf(prefs.getString("theme", "Escuro") ?: "Escuro") }
@@ -103,7 +108,14 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             } else {
-                                val visible = books.filter { displayName(Uri.parse(it)).contains(search, ignoreCase = true) }
+                                lastRead?.takeIf { it in books }?.let { recent ->
+                                    OutlinedButton(onClick = { selected = recent }, modifier = Modifier.fillMaxWidth()) { Text("Continue lendo: " + displayName(Uri.parse(recent)), maxLines = 1) }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = !onlyFavorites, onClick = { onlyFavorites = false }, label = { Text("Todos") })
+                                    FilterChip(selected = onlyFavorites, onClick = { onlyFavorites = true }, label = { Text("Favoritos") })
+                                }
+                                val visible = books.filter { (!onlyFavorites || it in favorites) && displayName(Uri.parse(it)).contains(search, ignoreCase = true) }
                                 if (visible.isEmpty()) Text("Nenhum livro encontrado.")
                                 LazyVerticalGrid(columns = GridCells.Adaptive(144.dp), modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     items(visible, key = { it }) { book ->
@@ -116,6 +128,10 @@ class MainActivity : ComponentActivity() {
                                                 Spacer(Modifier.height(8.dp))
                                                 Text(name.substringBeforeLast("."), maxLines = 2, fontWeight = FontWeight.Medium)
                                                 Text(if (name.endsWith(".pdf", true)) "PDF" else "EPUB", style = MaterialTheme.typography.labelSmall)
+                                                TextButton(onClick = {
+                                                    favorites = if (book in favorites) favorites - book else favorites + book
+                                                    prefs.edit().putStringSet("favorites", favorites).apply()
+                                                }) { Text(if (book in favorites) "★ Favorito" else "☆ Favoritar") }
                                             }
                                         }
                                     }
@@ -183,6 +199,7 @@ class MainActivity : ComponentActivity() {
         var chapters by remember(uri) { mutableStateOf<List<String>>(emptyList()) }
         var chapter by remember(uri) { mutableIntStateOf(prefs.getInt(uri.toString(), 0)) }
         var failure by remember(uri) { mutableStateOf(false) }
+        var fontSize by remember { mutableIntStateOf(prefs.getInt("font_size", 18).coerceIn(12, 32)) }
         LaunchedEffect(uri) {
             try {
                 chapters = withContext(Dispatchers.IO) { EpubReader.read(this@MainActivity, uri) }
@@ -194,8 +211,13 @@ class MainActivity : ComponentActivity() {
         else if (chapters.isEmpty()) CircularProgressIndicator()
         else {
             LaunchedEffect(chapter) { prefs.edit().putInt(uri.toString(), chapter).apply() }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { fontSize = (fontSize - 2).coerceAtLeast(12); prefs.edit().putInt("font_size", fontSize).apply() }) { Text("A−") }
+                Text("$fontSize sp")
+                TextButton(onClick = { fontSize = (fontSize + 2).coerceAtMost(32); prefs.edit().putInt("font_size", fontSize).apply() }) { Text("A+") }
+            }
             key(chapter) {
-                LazyColumn(Modifier.height(420.dp)) { item { Text(chapters[chapter], style = MaterialTheme.typography.bodyLarge) } }
+                LazyColumn(Modifier.height(420.dp)) { item { Text(chapters[chapter], style = MaterialTheme.typography.bodyLarge, fontSize = fontSize.sp, lineHeight = (fontSize * 1.5f).sp) } }
             }
             Row {
                 Button(enabled = chapter > 0, onClick = { chapter-- }) { Text("Anterior") }
