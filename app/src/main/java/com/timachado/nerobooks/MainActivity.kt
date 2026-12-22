@@ -71,6 +71,25 @@ class MainActivity : ComponentActivity() {
             }
             var search by remember { mutableStateOf("") }
             var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())!!.toSet()) }
+            var metadata by remember { mutableStateOf<Map<String, LibraryBook>>(emptyMap()) }
+            LaunchedEffect(books, favorites) {
+                try {
+                    metadata = withContext(Dispatchers.IO) {
+                        val dao = LibraryDatabase.get(this@MainActivity).library()
+                        val existing = dao.all().associateBy { it.uri }
+                        val entries = books.map { book ->
+                            val uri = Uri.parse(book)
+                            val old = existing[book]
+                            val name = displayName(uri)
+                            val format = if (contentResolver.getType(uri) == "application/pdf" || name.endsWith(".pdf", true)) "PDF" else "EPUB"
+                            LibraryBook(book, name.substringBeforeLast("."), format, old?.author, book in favorites)
+                        }
+                        dao.upsert(entries)
+                        entries.associateBy { it.uri }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { android.util.Log.w("NeroLibrary", "Metadata index unavailable", e) }
+            }
             var onlyFavorites by rememberSaveable { mutableStateOf(false) }
             var splash by rememberSaveable { mutableStateOf(true) }
             var splashVisible by remember { mutableStateOf(false) }
@@ -156,7 +175,7 @@ class MainActivity : ComponentActivity() {
                                 lastRead?.takeIf { it in books }?.let { recent ->
                                     OutlinedButton(onClick = { selected = recent }, modifier = Modifier.fillMaxWidth()) { Text("Continue lendo: " + displayName(Uri.parse(recent)), maxLines = 1) }
                                 }
-                                val visible = books.filter { (!onlyFavorites || it in favorites) && displayName(Uri.parse(it)).contains(search, ignoreCase = true) }
+                                val visible = books.filter { (!onlyFavorites || it in favorites) && (metadata[it]?.title ?: displayName(Uri.parse(it))).contains(search, ignoreCase = true) }
                                 if (visible.isEmpty()) Text(if (onlyFavorites && search.isBlank()) "Nenhum favorito ainda." else "Nenhum livro encontrado.")
                                 LazyVerticalGrid(columns = GridCells.Adaptive(144.dp), modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     items(visible, key = { it }) { book ->
@@ -176,8 +195,8 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 }
                                                 Spacer(Modifier.height(8.dp))
-                                                Text(name.substringBeforeLast("."), maxLines = 2, fontWeight = FontWeight.Medium)
-                                                Text(if (name.endsWith(".pdf", true)) "PDF" else "EPUB", style = MaterialTheme.typography.labelSmall)
+                                                Text(metadata[book]?.title ?: name.substringBeforeLast("."), maxLines = 2, fontWeight = FontWeight.Medium)
+                                                Text(metadata[book]?.format ?: if (name.endsWith(".pdf", true)) "PDF" else "EPUB", style = MaterialTheme.typography.labelSmall)
                                                 TextButton(onClick = {
                                                     favorites = if (book in favorites) favorites - book else favorites + book
                                                     prefs.edit().putStringSet("favorites", favorites).apply()
