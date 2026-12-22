@@ -26,6 +26,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import android.graphics.Bitmap
@@ -123,7 +125,12 @@ class MainActivity : ComponentActivity() {
                                         Card(onClick = { selected = book }, shape = RoundedCornerShape(16.dp)) {
                                             Column(Modifier.padding(12.dp)) {
                                                 Surface(Modifier.fillMaxWidth().aspectRatio(0.78f), color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(8.dp)) {
-                                                    Box(contentAlignment = Alignment.Center) { Image(painterResource(R.drawable.nero_mark), null, Modifier.size(76.dp)) }
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        val cover by produceState<Bitmap?>(null, book) { value = withContext(Dispatchers.IO) { pdfCover(Uri.parse(book)) } }
+                                                        val image = cover
+                                                        if (image != null) Image(image.asImageBitmap(), "Capa do livro", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                                                        else Image(painterResource(R.drawable.nero_mark), null, Modifier.size(76.dp))
+                                                    }
                                                 }
                                                 Spacer(Modifier.height(8.dp))
                                                 Text(name.substringBeforeLast("."), maxLines = 2, fontWeight = FontWeight.Medium)
@@ -149,6 +156,21 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    private fun pdfCover(uri: Uri): Bitmap? = runCatching {
+        if (contentResolver.getType(uri) != "application/pdf" && !displayName(uri).endsWith(".pdf", true)) return null
+        val fd = contentResolver.openFileDescriptor(uri, "r") ?: return null
+        val renderer = try { PdfRenderer(fd) } catch (e: Exception) { fd.close(); throw e }
+        renderer.use { r ->
+            if (r.pageCount == 0) return null
+            r.openPage(0).use { p ->
+                val scale = minOf(320f / p.width, 420f / p.height)
+                Bitmap.createBitmap((p.width * scale).toInt().coerceAtLeast(1), (p.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888).also {
+                    it.eraseColor(android.graphics.Color.WHITE)
+                    p.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                }
+            }
+        }
+    }.getOrNull()
     private fun displayName(uri: Uri): String = runCatching {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
