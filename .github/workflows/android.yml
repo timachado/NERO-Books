@@ -30,10 +30,18 @@ jobs:
             exit 1
           fi
           mkdir -p "$HOME/.android"
-          printf '%s' "$NERO_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
-          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
-      - run: gradle --no-daemon lintDebug testDebugUnitTest assembleDebug
+          printf '%s' "$NERO_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/nero-signing.jks"
+          chmod 600 "$RUNNER_TEMP/nero-signing.jks"
+          keytool -list -keystore "$RUNNER_TEMP/nero-signing.jks" -storepass android -alias androiddebugkey >/dev/null
+      - run: gradle --no-daemon --no-build-cache lintDebug testDebugUnitTest assembleDebug
+        env:
+          NERO_SIGNING_FILE: ${{ runner.temp }}/nero-signing.jks
+      - name: Verify actual APK signer
+        run: |
+          expected=$(keytool -list -v -keystore "$RUNNER_TEMP/nero-signing.jks" -storepass android -alias androiddebugkey | sed -n 's/^[[:space:]]*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f')
+          actual=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          echo "APK certificate SHA256: $actual"
+          test -n "$expected" && test "$expected" = "$actual"
       - uses: actions/upload-artifact@v4
         with:
           name: NERO-Books-Build-${{ github.run_number }}-debug
