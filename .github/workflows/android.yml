@@ -21,9 +21,21 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - run: sdkmanager --list_installed
+      - name: Restore persistent signing key
+        env:
+          NERO_KEYSTORE_BASE64: ${{ secrets.NERO_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$NERO_KEYSTORE_BASE64" ]; then
+            echo "::error::Persistent signing key is not configured."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$NERO_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
       - run: gradle --no-daemon lintDebug testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: NERO-Books-Build-001-debug
+          name: NERO-Books-Build-${{ github.run_number }}-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
