@@ -9,6 +9,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -30,6 +40,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             var books by remember { mutableStateOf(prefs.getStringSet("books", emptySet())!!.toList().sorted()) }
             var selected by remember { mutableStateOf<String?>(null) }
+            var search by remember { mutableStateOf("") }
+            BackHandler(enabled = selected != null) { selected = null }
             var error by remember { mutableStateOf("") }
             var theme by remember { mutableStateOf(prefs.getString("theme", "Escuro") ?: "Escuro") }
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -50,7 +62,13 @@ class MainActivity : ComponentActivity() {
             }) {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
-                        Text("NERO BOOKS", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Image(painterResource(R.drawable.nero_mark), contentDescription = null, modifier = Modifier.size(52.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("NERO BOOKS", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                Text("Sua biblioteca, seu universo.", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                         var menu by remember { mutableStateOf(false) }
                         Box {
                             TextButton(onClick = { menu = true }) { Text("Tema: $theme") }
@@ -61,13 +79,48 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         if (selected == null) {
-                            Text("Sua biblioteca, seu universo.")
-                            Button(onClick = { picker.launch(arrayOf("application/pdf", "application/epub+zip")) }) { Text("Importar livro") }
-                            if (error.isNotEmpty()) Text(error)
-                            if (books.isEmpty()) Text("Sua biblioteca está vazia.")
-                            LazyColumn { items(books) { book ->
-                                TextButton(onClick = { selected = book }) { Text(displayName(Uri.parse(book))) }
-                            } }
+                            Spacer(Modifier.height(12.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Minha biblioteca", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                    Text("${books.size} livros", style = MaterialTheme.typography.bodySmall)
+                                }
+                                Button(onClick = { picker.launch(arrayOf("application/pdf", "application/epub+zip")) }) { Text("+ Importar") }
+                            }
+                            Spacer(Modifier.height(16.dp))
+                            OutlinedTextField(value = search, onValueChange = { search = it }, placeholder = { Text("Buscar na biblioteca") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                            Spacer(Modifier.height(16.dp))
+                            if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+                            if (books.isEmpty()) {
+                                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                                        Image(painterResource(R.drawable.nero_mark), null, Modifier.size(112.dp))
+                                        Text("Sua próxima história começa aqui", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                                        Spacer(Modifier.height(8.dp))
+                                        Text("Adicione seus livros PDF e EPUB para ler mesmo sem internet.", textAlign = TextAlign.Center)
+                                        Spacer(Modifier.height(20.dp))
+                                        OutlinedButton(onClick = { picker.launch(arrayOf("application/pdf", "application/epub+zip")) }) { Text("Adicionar primeiro livro") }
+                                    }
+                                }
+                            } else {
+                                val visible = books.filter { displayName(Uri.parse(it)).contains(search, ignoreCase = true) }
+                                if (visible.isEmpty()) Text("Nenhum livro encontrado.")
+                                LazyVerticalGrid(columns = GridCells.Adaptive(144.dp), modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(visible, key = { it }) { book ->
+                                        val name = displayName(Uri.parse(book))
+                                        Card(onClick = { selected = book }, shape = RoundedCornerShape(16.dp)) {
+                                            Column(Modifier.padding(12.dp)) {
+                                                Surface(Modifier.fillMaxWidth().aspectRatio(0.78f), color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(8.dp)) {
+                                                    Box(contentAlignment = Alignment.Center) { Image(painterResource(R.drawable.nero_mark), null, Modifier.size(76.dp)) }
+                                                }
+                                                Spacer(Modifier.height(8.dp))
+                                                Text(name.substringBeforeLast("."), maxLines = 2, fontWeight = FontWeight.Medium)
+                                                Text(if (name.endsWith(".pdf", true)) "PDF" else "EPUB", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             TextButton(onClick = { selected = null }) { Text("Voltar à biblioteca") }
                             val uri = Uri.parse(selected)
