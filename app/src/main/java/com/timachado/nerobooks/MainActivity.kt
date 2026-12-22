@@ -43,12 +43,22 @@ class MainActivity : ComponentActivity() {
         setContent {
             var books by remember { mutableStateOf(prefs.getStringSet("books", emptySet())!!.toList().sorted()) }
             var selected by remember { mutableStateOf<String?>(null) }
+            var immersive by remember { mutableStateOf(false) }
+            LaunchedEffect(selected) { if (selected == null) immersive = false }
+            DisposableEffect(immersive) {
+                val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                if (immersive) {
+                    controller.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                } else controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                onDispose { controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+            }
             var search by remember { mutableStateOf("") }
             var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())!!.toSet()) }
             var onlyFavorites by remember { mutableStateOf(false) }
             var lastRead by remember { mutableStateOf(prefs.getString("last_read", null)) }
             LaunchedEffect(selected) { selected?.let { lastRead = it; prefs.edit().putString("last_read", it).apply() } }
-            BackHandler(enabled = selected != null) { selected = null }
+            BackHandler(enabled = selected != null) { if (immersive) immersive = false else selected = null }
             var error by remember { mutableStateOf("") }
             var theme by remember { mutableStateOf(prefs.getString("theme", "Escuro") ?: "Escuro") }
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -69,6 +79,7 @@ class MainActivity : ComponentActivity() {
             }) {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
+                        if (!immersive) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Image(painterResource(R.drawable.nero_mark), contentDescription = null, modifier = Modifier.size(52.dp))
                             Column(Modifier.weight(1f)) {
@@ -84,6 +95,7 @@ class MainActivity : ComponentActivity() {
                                     DropdownMenuItem(text = { Text(option) }, onClick = { theme = option; prefs.edit().putString("theme", option).apply(); menu = false })
                                 }
                             }
+                        }
                         }
                         if (selected == null) {
                             Spacer(Modifier.height(12.dp))
@@ -149,7 +161,10 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         } else {
-                            TextButton(onClick = { selected = null }) { Text("Voltar à biblioteca") }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { selected = null }) { Text("Voltar") }
+                                TextButton(onClick = { immersive = !immersive }) { Text(if (immersive) "Sair da tela cheia" else "Tela cheia") }
+                            }
                             val uri = Uri.parse(selected)
                             if (contentResolver.getType(uri) == "application/pdf" || displayName(uri).endsWith(".pdf", true)) {
                                 Column(Modifier.weight(1f)) { PdfView(uri) }
@@ -180,6 +195,26 @@ class MainActivity : ComponentActivity() {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: "Livro"
     }.getOrDefault("Livro")
+
+    @Composable private fun BookmarkControls(uri: Uri, index: Int, count: Int, onJump: (Int) -> Unit) {
+        val prefs = getSharedPreferences("bookmarks", MODE_PRIVATE)
+        var marks by remember(uri) { mutableStateOf(prefs.getStringSet(uri.toString(), emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }.toSet()) }
+        var expanded by remember(uri) { mutableStateOf(false) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(enabled = count > 0, onClick = {
+                marks = if (index in marks) marks - index else marks + index
+                prefs.edit().putStringSet(uri.toString(), marks.map { it.toString() }.toSet()).apply()
+            }) { Text(if (index in marks) "Remover marcador" else "Marcar leitura") }
+            Box {
+                TextButton(enabled = marks.any { it in 0 until count }, onClick = { expanded = true }) { Text("Marcadores (${marks.size})") }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    marks.filter { it in 0 until count }.sorted().forEach { mark ->
+                        DropdownMenuItem(text = { Text("Posição ${mark + 1}") }, onClick = { expanded = false; onJump(mark) })
+                    }
+                }
+            }
+        }
+    }
 
     @Composable private fun ColumnScope.PdfView(uri: Uri) {
         val prefs = getSharedPreferences("progress", MODE_PRIVATE)
@@ -213,6 +248,7 @@ class MainActivity : ComponentActivity() {
             catch (e: Exception) { error = "Não foi possível abrir este PDF." }
         }
         if (error.isNotEmpty()) Text(error)
+        BookmarkControls(uri, page, count) { page = it }
         AndroidView(factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER } }, update = { it.setImageBitmap(bitmap) }, modifier = Modifier.fillMaxWidth().weight(1f))
         Row {
             Button(enabled = page > 0, onClick = { page-- }) { Text("Anterior") }
@@ -242,6 +278,7 @@ class MainActivity : ComponentActivity() {
                 Text("$fontSize sp")
                 TextButton(onClick = { fontSize = (fontSize + 2).coerceAtMost(32); prefs.edit().putInt("font_size", fontSize).apply() }) { Text("A+") }
             }
+            BookmarkControls(uri, chapter, chapters.size) { chapter = it }
             key(chapter) {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) { item { Text(chapters[chapter], style = MaterialTheme.typography.bodyLarge, fontSize = fontSize.sp, lineHeight = (fontSize * 1.5f).sp) } }
             }
