@@ -96,11 +96,38 @@ object EpubReader {
         if (chapters.isEmpty()) throw FormatException("Nenhum capítulo de texto compatível foi encontrado neste EPUB.")
         return chapters
     }
-    private fun xml(bytes: ByteArray) = DocumentBuilderFactory.newInstance().apply {
-        isNamespaceAware = true
-        setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-        setFeature("http://xml.org/sax/features/external-general-entities", false)
-        setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-        isExpandEntityReferences = false
-    }.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
+    // Android's DOM factory does not implement every Xerces security feature.
+    // Parse with Android's native pull parser, never processing a DTD.
+    private fun xml(bytes: ByteArray): org.w3c.dom.Document {
+        val parser = android.util.Xml.newPullParser()
+        parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+        parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+        parser.setInput(ByteArrayInputStream(bytes), null)
+        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument()
+        val stack = java.util.ArrayDeque<Element>()
+        var nodes = 0
+        while (true) {
+            when (parser.nextToken()) {
+                org.xmlpull.v1.XmlPullParser.END_DOCUMENT -> break
+                org.xmlpull.v1.XmlPullParser.DOCDECL -> throw FormatException("Declaração DTD não permitida nos metadados EPUB.")
+                org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                    if (++nodes > 100000 || stack.size >= 128) throw FormatException("Metadados EPUB excedem os limites de segurança.")
+                    val element = document.createElementNS(parser.namespace.takeIf { it.isNotEmpty() }, parser.name)
+                    for (i in 0 until parser.attributeCount) {
+                        val ns = parser.getAttributeNamespace(i).takeIf { it.isNotEmpty() }
+                        val prefix = parser.getAttributePrefix(i)
+                        val name = if (prefix.isNullOrEmpty()) parser.getAttributeName(i) else prefix + ":" + parser.getAttributeName(i)
+                        element.setAttributeNS(ns, name, parser.getAttributeValue(i))
+                    }
+                    if (stack.isEmpty()) document.appendChild(element) else stack.peekLast().appendChild(element)
+                    stack.addLast(element)
+                }
+                org.xmlpull.v1.XmlPullParser.END_TAG -> stack.removeLast()
+                org.xmlpull.v1.XmlPullParser.ENTITY_REF -> {
+                    if (parser.text == null) throw FormatException("Entidade XML não suportada.")
+                }
+            }
+        }
+        return document
+    }
 }
