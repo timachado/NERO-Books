@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
             var books by remember { mutableStateOf(prefs.getStringSet("books", emptySet())!!.toList().sorted()) }
             var selected by remember { mutableStateOf<String?>(null) }
             var error by remember { mutableStateOf("") }
+            var theme by remember { mutableStateOf(prefs.getString("theme", "Escuro") ?: "Escuro") }
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 if (uri != null) {
                     try {
@@ -41,10 +42,24 @@ class MainActivity : ComponentActivity() {
                     } catch (e: Exception) { error = "Não foi possível importar o arquivo." }
                 }
             }
-            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFD4AF37), background = Color(0xFF0D0D0F), surface = Color(0xFF171719))) {
+            MaterialTheme(colorScheme = when(theme) {
+                "Claro" -> lightColorScheme(primary = Color(0xFF795B00))
+                "Sépia" -> lightColorScheme(primary = Color(0xFF795B00), background = Color(0xFFF2E9D6), surface = Color(0xFFF2E9D6), onSurface = Color(0xFF392D20))
+                "AMOLED" -> darkColorScheme(primary = Color(0xFFD4AF37), background = Color.Black, surface = Color.Black)
+                else -> darkColorScheme(primary = Color(0xFFD4AF37), background = Color(0xFF0D0D0F), surface = Color(0xFF171719))
+            }) {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
                         Text("NERO BOOKS", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            TextButton(onClick = { menu = true }) { Text("Tema: $theme") }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                listOf("Claro", "Escuro", "AMOLED", "Sépia").forEach { option ->
+                                    DropdownMenuItem(text = { Text(option) }, onClick = { theme = option; prefs.edit().putString("theme", option).apply(); menu = false })
+                                }
+                            }
+                        }
                         if (selected == null) {
                             Text("Sua biblioteca, seu universo.")
                             Button(onClick = { picker.launch(arrayOf("application/pdf", "application/epub+zip")) }) { Text("Importar livro") }
