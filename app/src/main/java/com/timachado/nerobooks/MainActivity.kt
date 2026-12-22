@@ -46,10 +46,24 @@ class MainActivity : ComponentActivity() {
     private val coverCache = object : android.util.LruCache<String, Bitmap>(12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
+    private fun detectFormat(uri: Uri): String {
+        contentResolver.openInputStream(uri)?.use { stream ->
+            val header = ByteArray(1024)
+            var size = 0
+            while (size < header.size) {
+                val n = stream.read(header, size, header.size - size)
+                if (n <= 0) break
+                size += n
+            }
+            if (String(header, 0, size, Charsets.ISO_8859_1).contains("%PDF-")) return "PDF"
+            if (size >= 4 && header[0] == 80.toByte() && header[1] == 75.toByte() && header[2] == 3.toByte() && header[3] == 4.toByte()) return "EPUB"
+        }
+        return "UNKNOWN"
+    }
     private fun loadCover(book: String): Bitmap? {
         coverCache.get(book)?.let { return it }
         val uri = Uri.parse(book)
-        val bitmap = if (contentResolver.getType(uri) == "application/pdf" || displayName(uri).endsWith(".pdf", true)) pdfCover(uri) else EpubReader.cover(this, uri)
+        val bitmap = when (detectFormat(uri)) { "PDF" -> pdfCover(uri); "EPUB" -> EpubReader.cover(this, uri); else -> null }
         bitmap?.let { coverCache.put(book, it) }
         return bitmap
     }
@@ -81,7 +95,7 @@ class MainActivity : ComponentActivity() {
                             val uri = Uri.parse(book)
                             val old = existing[book]
                             val name = displayName(uri)
-                            val format = if (contentResolver.getType(uri) == "application/pdf" || name.endsWith(".pdf", true)) "PDF" else "EPUB"
+                            val format = runCatching { detectFormat(uri) }.getOrDefault("UNKNOWN")
                             LibraryBook(book, name.substringBeforeLast("."), format, old?.author, book in favorites)
                         }
                         dao.upsert(entries)
@@ -217,9 +231,23 @@ class MainActivity : ComponentActivity() {
                                 TextButton(onClick = { immersive = !immersive }) { Text(if (immersive) "Sair da tela cheia" else "Tela cheia") }
                             }
                             val uri = Uri.parse(selected)
-                            if (contentResolver.getType(uri) == "application/pdf" || displayName(uri).endsWith(".pdf", true)) {
-                                Column(Modifier.weight(1f)) { PdfView(uri) }
-                            } else { Column(Modifier.weight(1f)) { EpubView(uri) } }
+                            var format by remember(uri) { mutableStateOf<String?>(null) }
+                            LaunchedEffect(uri) {
+                                format = withContext(Dispatchers.IO) {
+                                    try { detectFormat(uri) }
+                                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                    catch (e: SecurityException) { "PERMISSION" }
+                                    catch (e: Exception) { "UNREADABLE" }
+                                }
+                            }
+                            when (format) {
+                                "PDF" -> Column(Modifier.weight(1f)) { PdfView(uri) }
+                                "EPUB" -> Column(Modifier.weight(1f)) { EpubView(uri) }
+                                "PERMISSION" -> Text("Sem permissão para ler o arquivo. Importe novamente.")
+                                "UNREADABLE" -> Text("Não foi possível acessar o arquivo.")
+                                "UNKNOWN" -> Text("Formato não reconhecido. Selecione um PDF ou EPUB válido.")
+                                else -> CircularProgressIndicator()
+                            }
                         }
                     }
                 }
@@ -227,7 +255,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun pdfCover(uri: Uri): Bitmap? = runCatching {
-        if (contentResolver.getType(uri) != "application/pdf" && !displayName(uri).endsWith(".pdf", true)) return null
+        if (detectFormat(uri) != "PDF") return null
         val fd = contentResolver.openFileDescriptor(uri, "r") ?: return null
         val renderer = try { PdfRenderer(fd) } catch (e: Exception) { fd.close(); throw e }
         renderer.use { r ->
