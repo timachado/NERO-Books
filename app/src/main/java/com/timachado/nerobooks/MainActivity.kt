@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
                                             Column(Modifier.padding(12.dp)) {
                                                 Surface(Modifier.fillMaxWidth().aspectRatio(0.78f), color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(8.dp)) {
                                                     Box(contentAlignment = Alignment.Center) {
-                                                        val cover by produceState<Bitmap?>(null, book) { value = withContext(Dispatchers.IO) { pdfCover(Uri.parse(book)) } }
+                                                        val cover by produceState<Bitmap?>(null, book) { value = withContext(Dispatchers.IO) { val uri = Uri.parse(book); if (contentResolver.getType(uri) == "application/pdf" || displayName(uri).endsWith(".pdf", true)) pdfCover(uri) else EpubReader.cover(this@MainActivity, uri) } }
                                                         val image = cover
                                                         if (image != null) Image(image.asImageBitmap(), "Capa do livro", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                                                         else Image(painterResource(R.drawable.nero_mark), null, Modifier.size(76.dp))
@@ -148,8 +148,8 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = { selected = null }) { Text("Voltar à biblioteca") }
                             val uri = Uri.parse(selected)
                             if (contentResolver.getType(uri) == "application/pdf" || displayName(uri).endsWith(".pdf", true)) {
-                                PdfView(uri)
-                            } else { EpubView(uri) }
+                                Column(Modifier.weight(1f)) { PdfView(uri) }
+                            } else { Column(Modifier.weight(1f)) { EpubView(uri) } }
                         }
                     }
                 }
@@ -177,7 +177,7 @@ class MainActivity : ComponentActivity() {
         } ?: "Livro"
     }.getOrDefault("Livro")
 
-    @Composable private fun PdfView(uri: Uri) {
+    @Composable private fun ColumnScope.PdfView(uri: Uri) {
         val prefs = getSharedPreferences("progress", MODE_PRIVATE)
         var page by remember(uri) { mutableIntStateOf(prefs.getInt(uri.toString(), 0)) }
         var count by remember(uri) { mutableIntStateOf(0) }
@@ -209,14 +209,14 @@ class MainActivity : ComponentActivity() {
             catch (e: Exception) { error = "Não foi possível abrir este PDF." }
         }
         if (error.isNotEmpty()) Text(error)
-        AndroidView(factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER } }, update = { it.setImageBitmap(bitmap) }, modifier = Modifier.fillMaxWidth().weightForReader())
+        AndroidView(factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER } }, update = { it.setImageBitmap(bitmap) }, modifier = Modifier.fillMaxWidth().weight(1f))
         Row {
             Button(enabled = page > 0, onClick = { page-- }) { Text("Anterior") }
             Text(" ${page + 1} / $count ", modifier = Modifier.padding(8.dp))
             Button(enabled = page + 1 < count, onClick = { page++ }) { Text("Próxima") }
         }
     }
-    @Composable private fun EpubView(uri: Uri) {
+    @Composable private fun ColumnScope.EpubView(uri: Uri) {
         val prefs = getSharedPreferences("epub_progress", MODE_PRIVATE)
         var chapters by remember(uri) { mutableStateOf<List<String>>(emptyList()) }
         var chapter by remember(uri) { mutableIntStateOf(prefs.getInt(uri.toString(), 0)) }
@@ -239,7 +239,7 @@ class MainActivity : ComponentActivity() {
                 TextButton(onClick = { fontSize = (fontSize + 2).coerceAtMost(32); prefs.edit().putInt("font_size", fontSize).apply() }) { Text("A+") }
             }
             key(chapter) {
-                LazyColumn(Modifier.height(420.dp)) { item { Text(chapters[chapter], style = MaterialTheme.typography.bodyLarge, fontSize = fontSize.sp, lineHeight = (fontSize * 1.5f).sp) } }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth()) { item { Text(chapters[chapter], style = MaterialTheme.typography.bodyLarge, fontSize = fontSize.sp, lineHeight = (fontSize * 1.5f).sp) } }
             }
             Row {
                 Button(enabled = chapter > 0, onClick = { chapter-- }) { Text("Anterior") }
@@ -248,5 +248,4 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    private fun Modifier.weightForReader(): Modifier = this.height(420.dp)
 }
