@@ -1,5 +1,14 @@
 package com.timachado.nerobooks
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.launch
 import android.os.Bundle
 import android.net.Uri
 import android.content.Intent
@@ -29,10 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
-import android.widget.ImageView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
@@ -295,6 +302,75 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Composable private fun PositionPicker(index: Int, count: Int, label: String, onJump: (Int) -> Unit) {
+        var open by remember { mutableStateOf(false) }
+        var input by remember { mutableStateOf("") }
+        TextButton(enabled = count > 0, onClick = { input = (index + 1).toString(); open = true }) {
+            Text("${index + 1} / $count")
+        }
+        if (open) AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("Ir para $label") },
+            text = {
+                Column {
+                    OutlinedTextField(value = input, onValueChange = { input = it.filter(Char::isDigit).take(9) },
+                        label = { Text("$label (1–$count)") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    if (label == "capítulo") LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                        items(count) { i -> TextButton(onClick = { onJump(i); open = false }) { Text("Capítulo ${i + 1}") } }
+                    }
+                }
+            },
+            confirmButton = { TextButton(enabled = input.toIntOrNull()?.let { it in 1..count } == true,
+                onClick = { onJump(input.toInt() - 1); open = false }) { Text("Ir") } },
+            dismissButton = { TextButton(onClick = { open = false }) { Text("Cancelar") } }
+        )
+    }
+
+    @Composable private fun TurningPage(index: Int, count: Int, onJump: (Int) -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+        var drag by remember(index) { mutableFloatStateOf(0f) }
+        val settle = remember(index) { Animatable(0f) }
+        val scope = rememberCoroutineScope()
+        var busy by remember(index) { mutableStateOf(false) }
+        val jump by rememberUpdatedState(onJump)
+        val background = MaterialTheme.colorScheme.surface
+        Box(modifier.background(background).pointerInput(index, count) {
+            detectHorizontalDragGestures(
+                onDragStart = { if (!busy) drag = 0f },
+                onHorizontalDrag = { change, amount ->
+                    if (!busy) {
+                        change.consume()
+                        val next = drag + amount / size.width.coerceAtLeast(1)
+                        drag = next.coerceIn(if (index + 1 < count) -1f else 0f, if (index > 0) 1f else 0f)
+                    }
+                },
+                onDragCancel = { if (!busy) drag = 0f },
+                onDragEnd = {
+                    if (!busy) {
+                        val target = if (drag < -0.18f) index + 1 else if (drag > 0.18f) index - 1 else index
+                        busy = true
+                        scope.launch {
+                            settle.snapTo(drag)
+                            settle.animateTo(if (target == index) 0f else if (target > index) -1f else 1f, tween(220)) { drag = value }
+                            if (target != index) jump(target)
+                            drag = 0f
+                            busy = false
+                        }
+                    }
+                }
+            )
+        }) {
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                rotationY = drag * 85f
+                translationX = drag * size.width * 0.12f
+                transformOrigin = TransformOrigin(if (drag < 0f) 0f else 1f, 0.5f)
+                cameraDistance = 12f * density
+                shadowElevation = kotlin.math.abs(drag) * 18f * density
+                clip = true
+            }.background(background)) { content() }
+        }
+    }
+
     @Composable private fun ColumnScope.PdfView(uri: Uri) {
         val prefs = getSharedPreferences("progress", MODE_PRIVATE)
         var page by remember(uri) { mutableIntStateOf(prefs.getInt(uri.toString(), 0)) }
@@ -302,7 +378,6 @@ class MainActivity : ComponentActivity() {
         var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
         var error by remember(uri) { mutableStateOf("") }
         LaunchedEffect(uri, page) {
-            bitmap = null
             try {
                 val result = withContext(Dispatchers.IO) {
                     val fd = contentResolver.openFileDescriptor(uri, "r") ?: error("Arquivo indisponível")
@@ -328,10 +403,14 @@ class MainActivity : ComponentActivity() {
         }
         if (error.isNotEmpty()) Text(error)
         BookmarkControls(uri, page, count) { page = it }
-        AndroidView(factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER } }, update = { it.setImageBitmap(bitmap) }, modifier = Modifier.fillMaxWidth().weight(1f))
+        TurningPage(page, count, { page = it }, Modifier.fillMaxWidth().weight(1f)) {
+            val image = bitmap
+            if (image != null) Image(image.asImageBitmap(), "Página do PDF", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            else if (error.isEmpty()) CircularProgressIndicator()
+        }
         Row {
             Button(enabled = page > 0, onClick = { page-- }) { Text("Anterior") }
-            Text(" ${page + 1} / $count ", modifier = Modifier.padding(8.dp))
+            PositionPicker(page, count, "página") { page = it }
             Button(enabled = page + 1 < count, onClick = { page++ }) { Text("Próxima") }
         }
     }
@@ -361,12 +440,14 @@ class MainActivity : ComponentActivity() {
                 TextButton(onClick = { fontSize = (fontSize + 2).coerceAtMost(32); prefs.edit().putInt("font_size", fontSize).apply() }) { Text("A+") }
             }
             BookmarkControls(uri, chapter, chapters.size) { chapter = it }
-            key(chapter) {
-                LazyColumn(Modifier.weight(1f).fillMaxWidth()) { item { Text(chapters[chapter], style = MaterialTheme.typography.bodyLarge, fontSize = fontSize.sp, lineHeight = (fontSize * 1.5f).sp) } }
+            TurningPage(chapter, chapters.size, { chapter = it }, Modifier.weight(1f).fillMaxWidth()) {
+                key(chapter) {
+                    LazyColumn(Modifier.fillMaxSize()) { item { Text(chapters[chapter], style = MaterialTheme.typography.bodyLarge, fontSize = fontSize.sp, lineHeight = (fontSize * 1.5f).sp) } }
+                }
             }
             Row {
                 Button(enabled = chapter > 0, onClick = { chapter-- }) { Text("Anterior") }
-                Text(" ${chapter + 1} / ${chapters.size} ", modifier = Modifier.padding(8.dp))
+                PositionPicker(chapter, chapters.size, "capítulo") { chapter = it }
                 Button(enabled = chapter < chapters.lastIndex, onClick = { chapter++ }) { Text("Próximo") }
             }
         }
