@@ -35,8 +35,24 @@ import android.graphics.pdf.PdfRenderer
 import android.widget.ImageView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
+import androidx.compose.runtime.saveable.rememberSaveable
 
 class MainActivity : ComponentActivity() {
+    private val coverCache = object : android.util.LruCache<String, Bitmap>(12 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
+    private fun loadCover(book: String): Bitmap? {
+        coverCache.get(book)?.let { return it }
+        val uri = Uri.parse(book)
+        val bitmap = if (contentResolver.getType(uri) == "application/pdf" || displayName(uri).endsWith(".pdf", true)) pdfCover(uri) else EpubReader.cover(this, uri)
+        bitmap?.let { coverCache.put(book, it) }
+        return bitmap
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("library", MODE_PRIVATE)
@@ -55,7 +71,12 @@ class MainActivity : ComponentActivity() {
             }
             var search by remember { mutableStateOf("") }
             var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())!!.toSet()) }
-            var onlyFavorites by remember { mutableStateOf(false) }
+            var onlyFavorites by rememberSaveable { mutableStateOf(false) }
+            var splash by rememberSaveable { mutableStateOf(true) }
+            var splashVisible by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { splashVisible = true; delay(850); splash = false }
+            val splashAlpha by animateFloatAsState(if (splashVisible) 1f else 0f, tween(450), label = "splashAlpha")
+            val splashScale by animateFloatAsState(if (splashVisible) 1f else 0.85f, tween(450), label = "splashScale")
             var lastRead by remember { mutableStateOf(prefs.getString("last_read", null)) }
             LaunchedEffect(selected) { selected?.let { lastRead = it; prefs.edit().putString("last_read", it).apply() } }
             BackHandler(enabled = selected != null) { if (immersive) immersive = false else selected = null }
@@ -78,7 +99,17 @@ class MainActivity : ComponentActivity() {
                 else -> darkColorScheme(primary = Color(0xFFD4AF37), background = Color(0xFF0D0D0F), surface = Color(0xFF171719))
             }) {
                 Surface(Modifier.fillMaxSize()) {
-                    Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
+                    if (splash) {
+                        Surface(Modifier.fillMaxSize(), color = Color(0xFF0D0D0F)) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.alpha(splashAlpha).scale(splashScale)) {
+                                    Image(painterResource(R.drawable.nero_mark), "NERO Books", Modifier.size(132.dp))
+                                    Row { Text("NERO ", color = Color(0xFFC0C0C0), fontSize = 30.sp, fontWeight = FontWeight.Bold); Text("BOOKS", color = Color(0xFFD4AF37), fontSize = 30.sp, fontWeight = FontWeight.Bold) }
+                                    Text("Sua biblioteca, seu universo.", color = Color(0xFFF2E9D6))
+                                }
+                            }
+                        }
+                    } else Column(Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
                         if (!immersive) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Image(painterResource(R.drawable.nero_mark), contentDescription = null, modifier = Modifier.size(52.dp))
@@ -101,8 +132,8 @@ class MainActivity : ComponentActivity() {
                             Spacer(Modifier.height(12.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("Minha biblioteca", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                                    Text("${books.size} livros", style = MaterialTheme.typography.bodySmall)
+                                    Text(if (onlyFavorites) "Meus favoritos" else "Minha biblioteca", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                    Text("${if (onlyFavorites) favorites.count { it in books } else books.size} livros", style = MaterialTheme.typography.bodySmall)
                                 }
                                 Button(onClick = { picker.launch(arrayOf("application/pdf", "application/epub+zip")) }) { Text("+ Importar") }
                             }
@@ -125,12 +156,8 @@ class MainActivity : ComponentActivity() {
                                 lastRead?.takeIf { it in books }?.let { recent ->
                                     OutlinedButton(onClick = { selected = recent }, modifier = Modifier.fillMaxWidth()) { Text("Continue lendo: " + displayName(Uri.parse(recent)), maxLines = 1) }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilterChip(selected = !onlyFavorites, onClick = { onlyFavorites = false }, label = { Text("Todos") })
-                                    FilterChip(selected = onlyFavorites, onClick = { onlyFavorites = true }, label = { Text("Favoritos") })
-                                }
                                 val visible = books.filter { (!onlyFavorites || it in favorites) && displayName(Uri.parse(it)).contains(search, ignoreCase = true) }
-                                if (visible.isEmpty()) Text("Nenhum livro encontrado.")
+                                if (visible.isEmpty()) Text(if (onlyFavorites && search.isBlank()) "Nenhum favorito ainda." else "Nenhum livro encontrado.")
                                 LazyVerticalGrid(columns = GridCells.Adaptive(144.dp), modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     items(visible, key = { it }) { book ->
                                         val name = displayName(Uri.parse(book))
@@ -140,7 +167,7 @@ class MainActivity : ComponentActivity() {
                                                     Box(contentAlignment = Alignment.Center) {
                                                         var cover by remember(book) { mutableStateOf<Bitmap?>(null) }
                                                         LaunchedEffect(book) {
-                                                            val loaded = withContext(Dispatchers.IO) { val uri = Uri.parse(book); if (contentResolver.getType(uri) == "application/pdf" || displayName(uri).endsWith(".pdf", true)) pdfCover(uri) else EpubReader.cover(this@MainActivity, uri) }
+                                                            val loaded = withContext(Dispatchers.IO) { runCatching { loadCover(book) }.getOrNull() }
                                                             cover = loaded
                                                         }
                                                         val image = cover
@@ -159,6 +186,11 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 }
+                            }
+                            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                                NavigationBarItem(selected = !onlyFavorites, onClick = { onlyFavorites = false }, icon = { Text("▤", fontSize = 24.sp) }, label = { Text("Biblioteca") })
+                                NavigationBarItem(selected = onlyFavorites, onClick = { onlyFavorites = true }, icon = { Text("★", fontSize = 24.sp) }, label = { Text("Favoritos") })
+                                NavigationBarItem(selected = false, onClick = { picker.launch(arrayOf("application/pdf", "application/epub+zip")) }, icon = { Text("+", fontSize = 26.sp) }, label = { Text("Importar") })
                             }
                         } else {
                             Row(verticalAlignment = Alignment.CenterVertically) {
