@@ -311,16 +311,19 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("epub_progress", MODE_PRIVATE)
         var chapters by remember(uri) { mutableStateOf<List<String>>(emptyList()) }
         var chapter by remember(uri) { mutableIntStateOf(prefs.getInt(uri.toString(), 0)) }
-        var failure by remember(uri) { mutableStateOf(false) }
+        var failure by remember(uri) { mutableStateOf("") }
         var fontSize by remember { mutableIntStateOf(prefs.getInt("font_size", 18).coerceIn(12, 32)) }
         LaunchedEffect(uri) {
             try {
                 chapters = withContext(Dispatchers.IO) { EpubReader.read(this@MainActivity, uri) }
                 chapter = chapter.coerceIn(0, chapters.lastIndex)
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { failure = true }
+            catch (e: EpubReader.FormatException) { failure = e.message ?: "Formato EPUB não suportado." }
+            catch (e: SecurityException) { failure = "Sem permissão para abrir o arquivo. Importe-o novamente." }
+            catch (e: java.io.IOException) { failure = "Não foi possível ler o arquivo EPUB." }
+            catch (e: Exception) { android.util.Log.w("NeroEpub", "EPUB parsing failed", e); failure = "Falha na estrutura interna do EPUB." }
         }
-        if (failure) Text("EPUB inválido, protegido ou não suportado.")
+        if (failure.isNotEmpty()) Text(failure)
         else if (chapters.isEmpty()) CircularProgressIndicator()
         else {
             LaunchedEffect(chapter) { prefs.edit().putInt(uri.toString(), chapter).apply() }
