@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
                             val uri = Uri.parse(selected)
                             if (contentResolver.getType(uri) == "application/pdf" || displayName(uri).endsWith(".pdf", true)) {
                                 PdfView(uri)
-                            } else { Text("Leitor EPUB ainda em desenvolvimento.") }
+                            } else { EpubView(uri) }
                         }
                     }
                 }
@@ -108,6 +108,32 @@ class MainActivity : ComponentActivity() {
             Button(enabled = page > 0, onClick = { page-- }) { Text("Anterior") }
             Text(" ${page + 1} / $count ", modifier = Modifier.padding(8.dp))
             Button(enabled = page + 1 < count, onClick = { page++ }) { Text("Próxima") }
+        }
+    }
+    @Composable private fun EpubView(uri: Uri) {
+        val prefs = getSharedPreferences("epub_progress", MODE_PRIVATE)
+        var chapters by remember(uri) { mutableStateOf<List<String>>(emptyList()) }
+        var chapter by remember(uri) { mutableIntStateOf(prefs.getInt(uri.toString(), 0)) }
+        var failure by remember(uri) { mutableStateOf(false) }
+        LaunchedEffect(uri) {
+            try {
+                chapters = withContext(Dispatchers.IO) { EpubReader.read(this@MainActivity, uri) }
+                chapter = chapter.coerceIn(0, chapters.lastIndex)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { failure = true }
+        }
+        if (failure) Text("EPUB inválido, protegido ou não suportado.")
+        else if (chapters.isEmpty()) CircularProgressIndicator()
+        else {
+            LaunchedEffect(chapter) { prefs.edit().putInt(uri.toString(), chapter).apply() }
+            key(chapter) {
+                LazyColumn(Modifier.height(420.dp)) { item { Text(chapters[chapter], style = MaterialTheme.typography.bodyLarge) } }
+            }
+            Row {
+                Button(enabled = chapter > 0, onClick = { chapter-- }) { Text("Anterior") }
+                Text(" ${chapter + 1} / ${chapters.size} ", modifier = Modifier.padding(8.dp))
+                Button(enabled = chapter < chapters.lastIndex, onClick = { chapter++ }) { Text("Próximo") }
+            }
         }
     }
     private fun Modifier.weightForReader(): Modifier = this.height(420.dp)
