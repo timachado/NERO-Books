@@ -126,7 +126,11 @@ class MainActivity : ComponentActivity() {
                                             Column(Modifier.padding(12.dp)) {
                                                 Surface(Modifier.fillMaxWidth().aspectRatio(0.78f), color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(8.dp)) {
                                                     Box(contentAlignment = Alignment.Center) {
-                                                        val cover by produceState<Bitmap?>(null, book) { value = withContext(Dispatchers.IO) { val uri = Uri.parse(book); if (contentResolver.getType(uri) == "application/pdf" || displayName(uri).endsWith(".pdf", true)) pdfCover(uri) else EpubReader.cover(this@MainActivity, uri) } }
+                                                        var cover by remember(book) { mutableStateOf<Bitmap?>(null) }
+                                                        LaunchedEffect(book) {
+                                                            val loaded = withContext(Dispatchers.IO) { val uri = Uri.parse(book); if (contentResolver.getType(uri) == "application/pdf" || displayName(uri).endsWith(".pdf", true)) pdfCover(uri) else EpubReader.cover(this@MainActivity, uri) }
+                                                            cover = loaded
+                                                        }
                                                         val image = cover
                                                         if (image != null) Image(image.asImageBitmap(), "Capa do livro", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                                                         else Image(painterResource(R.drawable.nero_mark), null, Modifier.size(76.dp))
